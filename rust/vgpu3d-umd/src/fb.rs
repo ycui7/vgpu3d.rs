@@ -8,7 +8,7 @@
 use core::ffi::c_void;
 use core::mem::{size_of, zeroed};
 use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::sync::{Condvar, Mutex, OnceLock};
+use std::sync::{Condvar, Mutex};
 
 use vgpu3d_abi::triton as tr;
 use vgpu3d_abi::wddm_hw as wh;
@@ -413,11 +413,10 @@ fn fb_async_enabled() -> bool {
     crate::config::config().fb_async
 }
 
-/// Presenter mode derived once from the runtime configuration; hot paths read
-/// this latch instead of re-checking `blob_scanout()`.
+/// Presenter mode derived from the runtime configuration and live session state
+/// so console-to-RDP transitions in the same `dwm.exe` switch to `NormalFlip`.
 fn base_mode() -> PresenterMode {
-    static BASE_MODE: OnceLock<PresenterMode> = OnceLock::new();
-    *BASE_MODE.get_or_init(|| PresenterMode::from_runtime(crate::scanout::blob_scanout(), false))
+    PresenterMode::from_runtime(crate::scanout::blob_scanout(), false)
 }
 
 /// Stops the worker after it drained its queue and frees everything.
@@ -619,13 +618,14 @@ impl MappedTexture {
         self.row_pitch
     }
 
-    /// Mapped bytes for the full texture (last row unpadded), or `None` when
-    /// the pitch is narrower than a row or the span overflows.
-    pub(crate) fn as_bytes(&self) -> Option<&[u8]> {
+    /// Mapped bytes for the full texture (last row unpadded) at `bpp` bytes
+    /// per pixel, or `None` when the pitch is narrower than a row or the span
+    /// overflows.
+    pub(crate) fn as_bytes_bpp(&self, bpp: usize) -> Option<&[u8]> {
         if self.height == 0 {
             return Some(&[]);
         }
-        let row = (self.width as usize).checked_mul(4)?;
+        let row = (self.width as usize).checked_mul(bpp)?;
         let pitch = self.row_pitch as usize;
         if row > pitch {
             return None;
@@ -636,6 +636,11 @@ impl MappedTexture {
         // SAFETY: `data` is the Map'd pointer for `height` rows of `pitch`
         // bytes and `len` spans at most that range.
         Some(unsafe { core::slice::from_raw_parts(self.data, len) })
+    }
+
+    /// Mapped bytes for the full 32-bpp texture (last row unpadded).
+    pub(crate) fn as_bytes(&self) -> Option<&[u8]> {
+        self.as_bytes_bpp(4)
     }
 
     /// Pointer to pixel `(x, y)` when inside the texture and mapped span.

@@ -2220,7 +2220,7 @@ diff -ruN '--exclude=subprojects' '--exclude=__pycache__' a/src/virtio/vulkan/vn
 +      QueryPerformanceFrequency(&f);
 +      freq = f.QuadPart > 0 ? f.QuadPart : 1;
 +   }
-+   return (uint64_t)((unsigned __int128)freq * us / 1000000);
++   return ((uint64_t)freq / 1000000ULL) * us + (((uint64_t)freq % 1000000ULL) * us) / 1000000ULL;
 +}
 +#endif
 +
@@ -3818,7 +3818,7 @@ diff -ruN '--exclude=subprojects' '--exclude=__pycache__' a/src/virtio/vulkan/vn
 +   }
 +   LARGE_INTEGER counter;
 +   QueryPerformanceCounter(&counter);
-+   return (uint64_t)((unsigned __int128)counter.QuadPart * 1000000 / freq);
++   return ((uint64_t)counter.QuadPart / (uint64_t)freq) * 1000000ULL + (((uint64_t)counter.QuadPart % (uint64_t)freq) * 1000000ULL) / (uint64_t)freq;
 +}
 +
 +static inline bool

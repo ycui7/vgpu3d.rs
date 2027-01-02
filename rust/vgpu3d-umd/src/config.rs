@@ -36,8 +36,12 @@ pub const BLT_DESC_CACHE_DEFAULT: bool = true;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VgpuConfig {
-    /// `Scanout` (REG_SZ) == "blob", or the RDP remote-session default.
+    /// `Scanout` (REG_SZ) == "blob", or the initial RDP remote-session default.
     pub scanout_blob: bool,
+    /// Explicit `Scanout` registry override (`Some(true)` for `"blob"`, `Some(false)`
+    /// for any other non-empty string, `None` when unset so remote-session transitions
+    /// can re-evaluate `SM_REMOTESESSION` dynamically without restarting `dwm.exe`).
+    pub scanout_override: Option<bool>,
     /// `BltPipeline` (REG_DWORD, default 2), clamped to 0..=2.
     pub blt_pipeline: u32,
     /// `BltEarlyFlush` (REG_DWORD, default 1).
@@ -96,6 +100,7 @@ impl VgpuConfig {
     pub const fn defaults() -> Self {
         Self {
             scanout_blob: false,
+            scanout_override: None,
             blt_pipeline: 2,
             blt_early_flush: true,
             blt_hysteresis: false,
@@ -159,6 +164,7 @@ impl VgpuConfig {
     ) -> Self {
         Self {
             scanout_blob,
+            scanout_override: None,
             blt_pipeline: Self::clamp_blt_pipeline(blt_pipeline_raw),
             blt_early_flush,
             blt_hysteresis,
@@ -177,6 +183,41 @@ impl VgpuConfig {
             blt_desc_cache,
         }
     }
+
+    /// Attach an explicit `Scanout` registry override (`None` = auto per session).
+    pub const fn with_scanout_override(mut self, scanout_override: Option<bool>) -> Self {
+        self.scanout_override = scanout_override;
+        self
+    }
+
+    /// Resolve effective blob-scanout mode for the current session state.
+    pub const fn resolve_scanout_blob(&self, remote_session: bool) -> bool {
+        match self.scanout_override {
+            Some(explicit) => explicit,
+            None => remote_session || self.scanout_blob,
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn is_remote_session() -> bool {
+    use crate::winapi;
+    // SAFETY: GetSystemMetrics takes an index constant and has no pointer
+    // preconditions.
+    unsafe { winapi::GetSystemMetrics(winapi::SM_REMOTESESSION) != 0 }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn is_remote_session() -> bool {
+    false
+}
+
+/// Effective blob-scanout state for the current process and session.
+/// Re-checks `SM_REMOTESESSION` when `HKLM\SOFTWARE\vgpu\Scanout` is unset so
+/// an existing console `dwm.exe` seamlessly switches to blob scanout when an
+/// RDP client takes over Session 1.
+pub fn effective_scanout_blob() -> bool {
+    config().resolve_scanout_blob(is_remote_session())
 }
 
 static CONFIG: OnceLock<VgpuConfig> = OnceLock::new();
@@ -189,18 +230,12 @@ pub fn config() -> &'static VgpuConfig {
 #[cfg(target_os = "windows")]
 fn load() -> VgpuConfig {
     use crate::os;
-    use crate::winapi;
 
-    let scanout_blob = match os::reg_sz::<16>(c"Scanout") {
-        Some(s) => s.as_str().is_some_and(|v| v.eq_ignore_ascii_case("blob")),
-        // Remote sessions (RDP/IddCx) capture DWM primaries directly and never
-        // invoke VioGpuVidPN framebuffer present, so default to blob scanout.
-        None => {
-            // SAFETY: GetSystemMetrics takes an index constant and has no
-            // pointer preconditions.
-            unsafe { winapi::GetSystemMetrics(winapi::SM_REMOTESESSION) != 0 }
-        }
-    };
+    let scanout_override = os::reg_sz::<16>(c"Scanout")
+        .map(|s| s.as_str().is_some_and(|v| v.eq_ignore_ascii_case("blob")));
+    // Remote sessions (RDP/IddCx) capture DWM primaries directly and never
+    // invoke VioGpuVidPN framebuffer present, so default to blob scanout.
+    let scanout_blob = scanout_override.unwrap_or_else(is_remote_session);
     let blt_pipeline_raw = os::reg_dword(c"BltPipeline", 2);
     let blt_early_flush = os::reg_dword(c"BltEarlyFlush", 1) != 0;
     let blt_hysteresis = os::reg_dword(c"BltHysteresis", 0) != 0;
@@ -277,7 +312,8 @@ fn load() -> VgpuConfig {
         fb_dirty_union,
         stats,
         blt_desc_cache,
-    );
+    )
+    .with_scanout_override(scanout_override);
 
     tr_log!(
         "vgpu: scanout mode {}",
@@ -452,5 +488,20 @@ mod tests {
         let b = config();
         assert!(core::ptr::eq(a, b));
         assert_eq!(*a, *b);
+    }
+
+    #[test]
+    fn scanout_tracks_console_to_rdp_transition_unless_explicitly_overridden() {
+        let auto_console = VgpuConfig::defaults();
+        assert!(!auto_console.resolve_scanout_blob(false));
+        assert!(auto_console.resolve_scanout_blob(true));
+
+        let forced_fb = VgpuConfig::defaults().with_scanout_override(Some(false));
+        assert!(!forced_fb.resolve_scanout_blob(false));
+        assert!(!forced_fb.resolve_scanout_blob(true));
+
+        let forced_blob = VgpuConfig::defaults().with_scanout_override(Some(true));
+        assert!(forced_blob.resolve_scanout_blob(false));
+        assert!(forced_blob.resolve_scanout_blob(true));
     }
 }

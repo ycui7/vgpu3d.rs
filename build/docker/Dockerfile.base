@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.1
+# Reproducible Linux cross-compilation base image for vgpu3d.rs (`vgpu3d-builder`).
+# Layers cleanly under rust/Dockerfile.builder:
+#   docker build -t vgpu3d-builder -f build/docker/Dockerfile.base build/docker
+#   docker build -t vgpu3d-builder-rust -f rust/Dockerfile.builder .
+FROM debian:trixie-slim
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    curl \
+    git \
+    unzip \
+    p7zip-full \
+    python3 \
+    python3-mako \
+    python3-yaml \
+    python3-packaging \
+    python3-pip \
+    g++ \
+    pkg-config \
+    meson \
+    ninja-build \
+    cmake \
+    bison \
+    flex \
+    glslang-tools \
+    clang-19 \
+    lld-19 \
+    libclang-19-dev \
+    mingw-w64 \
+    mingw-w64-tools \
+    nsis \
+    && rm -rf /var/lib/apt/lists/*
+
+# Fetch Microsoft WDK + SDK CPP NuGet packages (10.0.26100.6584) for viogpu3d.sys + Triton DDI
+RUN mkdir -p /opt/toolchain/wdk /opt/toolchain/sdk /tmp/nuget \
+    && curl -fsSL -o /tmp/nuget/wdk.nupkg \
+       "https://api.nuget.org/v3-flatcontainer/microsoft.windows.wdk.x64/10.0.26100.6584/microsoft.windows.wdk.x64.10.0.26100.6584.nupkg" \
+    && echo "c393d03dfb640b5c92f546b32f6770ef68cd3aaf691956e7d66d8e2c28a1b55e  /tmp/nuget/wdk.nupkg" | sha256sum -c - \
+    && unzip -q /tmp/nuget/wdk.nupkg -d /opt/toolchain/wdk \
+    && rm -f /tmp/nuget/wdk.nupkg \
+    && curl -fsSL -o /tmp/nuget/sdk.nupkg \
+       "https://api.nuget.org/v3-flatcontainer/microsoft.windows.sdk.cpp/10.0.26100.6584/microsoft.windows.sdk.cpp.10.0.26100.6584.nupkg" \
+    && echo "5d31b38205bdd9ac761b4cb39fbbc6b7209b01c11194324afc674d7d119483a0  /tmp/nuget/sdk.nupkg" | sha256sum -c - \
+    && unzip -q /tmp/nuget/sdk.nupkg -d /opt/toolchain/sdk \
+    && rm -f /tmp/nuget/sdk.nupkg \
+    && rm -rf /tmp/nuget
+
+COPY lowercase_headers.py /opt/toolchain/lowercase_headers.py
+COPY cl.sh /opt/toolchain/cl.sh
+RUN chmod +x /opt/toolchain/cl.sh && python3 /opt/toolchain/lowercase_headers.py
+
+WORKDIR /workspace/driver

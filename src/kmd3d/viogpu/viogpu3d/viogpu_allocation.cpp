@@ -911,12 +911,12 @@ BOOLEAN VioGpuAllocation::CpuBltTo(VioGpuAllocation *dst, const RECT *rects, UIN
         const SIZE_T row = (SIZE_T)(x1 - x0) * 4;
         const UINT rows = (UINT)(y1 - y0);
         /* Full-width rect with identical source/destination strides: the
-         * whole rect is one contiguous block, so a single copy instead of
-         * one RtlCopyMemory per row (the common swapchain-to-redirection
-         * case: 1280x720 -> 1280x720 at dx=dy=0). */
-        if (x0 == 0 && dx == 0 && dy == 0 && row == sstride && row == dstride)
+         * whole rect is one contiguous block (for any vertical offset `dy`),
+         * so a single copy instead of one RtlCopyMemory per row (the common
+         * swapchain-to-redirection case: 1280x720 -> 1280x720 at dx=0). */
+        if (x0 == 0 && dx == 0 && row == sstride && row == dstride)
         {
-            RtlCopyMemory(d + (SIZE_T)y0 * dstride, s + (SIZE_T)y0 * sstride, (SIZE_T)rows * row);
+            RtlCopyMemory(d + (SIZE_T)y0 * dstride, s + (SIZE_T)(y0 + dy) * sstride, (SIZE_T)rows * row);
             continue;
         }
         for (LONG y = y0; y < y1; y++)

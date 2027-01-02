@@ -4025,11 +4025,17 @@ BOOLEAN VioGpuAdapter::DwmComposing(ULONGLONG now)
     const ULONGLONG vsync = (ULONGLONG)InterlockedCompareExchange64(&m_VsyncTime, 0, 0);
     const ULONGLONG end = (ULONGLONG)InterlockedCompareExchange64(&m_DwmEndTime, 0, 0);
     // Under RDP / blob scanout the UMD presents through the scanout blob and
-    // never sends FB_PRESENT frame brackets, so m_DwmEndTime stays 0 while
-    // DWM's vsync still stamps m_VsyncTime.  Treating that as composing parks
-    // every blt-present copy on BltThread's kernel timer with no END to wait
-    // for; return FALSE so those copies run immediately.
-    if (end == 0 && !m_FbPresentActive)
+    // never sends FB_PRESENT frame brackets, so m_DwmEndTime stays 0 (or stale
+    // if FB_PRESENT fired earlier during boot/mode-switch) while DWM's vsync
+    // still stamps m_VsyncTime.  Treating that as composing parks every
+    // blt-present copy on BltThread's kernel timer with no END to wait for;
+    // return FALSE when no FB_PRESENT END arrived recently so those copies
+    // run immediately.  (Tradeoff: after >500 ms of complete console idle,
+    // the very first wakeup frame bypasses the 8 ms DWM compose deferral
+    // window until the next FB_PRESENT stamps m_DwmEndTime.  m_FbPresentActive
+    // remains used in viogpu_allocation.cpp to guard SetScanoutBlob/ResFlush.)
+    static const ULONGLONG VIOGPU_FB_BRACKET_STALE_100NS = 5000000ULL; // 500 ms
+    if (end == 0 || (now > end && now - end > VIOGPU_FB_BRACKET_STALE_100NS))
     {
         return FALSE;
     }

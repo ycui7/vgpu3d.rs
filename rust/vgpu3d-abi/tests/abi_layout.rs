@@ -38,7 +38,23 @@ fn kmd_and_mesa_headers_are_in_sync() {
     // a hand-edited header or a missing regeneration without needing bindgen.
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let kmd = root.join("src/kmd3d/viogpu/shared/viogpum.h");
-    let mesa = root.join("upstream/triton/mesa/src/virtio/virtio-gpu/wddm_hw.h");
+    let mesa = if let Ok(custom) = std::env::var("VGPU_TRITON_SRC") {
+        Path::new(&custom).join("src/virtio/virtio-gpu/wddm_hw.h")
+    } else {
+        let p4 = root.join("out/triton-mesa-p4/src/virtio/virtio-gpu/wddm_hw.h");
+        if p4.is_file() {
+            p4
+        } else {
+            root.join("upstream/triton/mesa/src/virtio/virtio-gpu/wddm_hw.h")
+        }
+    };
+    if !mesa.is_file() && std::env::var_os("VGPU_REQUIRE_MESA_SYNC").is_none() {
+        eprintln!(
+            "skipping kmd_and_mesa_headers_are_in_sync: {} not present (set VGPU_TRITON_SRC or run build/docker/build_all.sh)",
+            mesa.display()
+        );
+        return;
+    }
     let a = std::fs::read_to_string(&kmd)
         .unwrap_or_else(|e| panic!("read {}: {e}", kmd.display()));
     let b = std::fs::read_to_string(&mesa)

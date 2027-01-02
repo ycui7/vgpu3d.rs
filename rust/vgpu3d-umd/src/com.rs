@@ -287,6 +287,29 @@ impl<T: ComInterface> ComPtr<T> {
         })
     }
 
+    /// Borrows a live COM interface pointer by calling `IUnknown::AddRef`,
+    /// returning an owning `ComPtr<T>` (or `None` if `ptr` is null or its
+    /// `AddRef` slot is absent).
+    ///
+    /// # Safety
+    /// `ptr` must be `NULL` or a live COM interface pointer of type `T`.
+    pub unsafe fn add_ref_from_raw(ptr: *mut c_void) -> Option<Self> {
+        let nn = NonNull::new(ptr)?;
+        // SAFETY: every COM interface begins with an IUnknown vtable pointer.
+        let vtbl = unsafe { *(nn.as_ptr() as *const *const UnknownVtbl) };
+        if vtbl.is_null() {
+            return None;
+        }
+        // SAFETY: `vtbl` is non-null and points to the live IUnknown vtable.
+        let add_ref = unsafe { (*vtbl).add_ref }?;
+        // SAFETY: calls `IUnknown::AddRef` on the live COM object.
+        unsafe { add_ref(nn.as_ptr()) };
+        Some(Self {
+            ptr: nn,
+            _marker: PhantomData,
+        })
+    }
+
     pub fn raw(&self) -> *mut c_void {
         self.ptr.as_ptr()
     }
@@ -488,6 +511,21 @@ mod tests {
             unsafe { query_interface::<Unknown>(core::ptr::null_mut()) }.err(),
             Some(Hr::E_POINTER)
         );
+    }
+
+    #[test]
+    fn com_ptr_add_ref_from_raw_balances_release() {
+        let obj = new_fake(1);
+        let ptr = fake_ptr(&obj);
+        // SAFETY: `ptr` points at a live FakeObject with refcount 1.
+        let cloned = unsafe { ComPtr::<Unknown>::add_ref_from_raw(ptr) }.unwrap();
+        assert_eq!(obj.refs.load(Ordering::SeqCst), 2);
+        drop(cloned);
+        assert_eq!(obj.refs.load(Ordering::SeqCst), 1);
+        // SAFETY: drops the original reference.
+        let orig = unsafe { ComPtr::<Unknown>::from_raw(ptr) }.unwrap();
+        drop(orig);
+        assert_eq!(obj.refs.load(Ordering::SeqCst), 0);
     }
 
     #[test]

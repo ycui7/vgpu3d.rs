@@ -7,7 +7,7 @@ O=$R/out/umd3d-rust-build; P=$R/out/umd3d-rust; C=$R/out/rust-umd-c
 T=x86_64-w64-mingw32; DLL=vgpu_d3d11; DX=dxvk
 mkdir -p "$O" "$P" "$C"
 CC=$T-gcc-posix
-CFLAGS="-O2 -g -std=gnu11 -DWIN32_LEAN_AND_MEAN -DCOBJMACROS -DVGPU_DXVK_INPROC -DD3D11_IA_VERTEX_INPUT_STRUCTURE_ELEMENTS_COMPONENTS=32 -D__WINE_D3D10EFFECT_H -I$R/out/umd3d-build -I$R/out/winddk -include vgpu_mingw_ddk.h -include stddef.h -I$N/triton -I$N -I$M/src -I$M/include -I$M/src/util -I$M/src/virtio -Wno-unused-function"
+CFLAGS="-O2 -g -std=gnu11 -DWIN32_LEAN_AND_MEAN -DCOBJMACROS -DVGPU_DXVK_INPROC -DD3D11_IA_VERTEX_INPUT_STRUCTURE_ELEMENTS_COMPONENTS=32 -D__WINE_D3D10EFFECT_H -I$R/build/mingw-compat -I$R/out/umd3d-build -I$R/out/winddk -include vgpu_mingw_ddk.h -include stddef.h -I$N/triton -I$N -I$M/src -I$M/include -I$M/src/util -I$M/src/virtio -Wno-unused-function"
 
 # Triton DDI C objects (unchanged, external tree).
 for f in tritonDDI tritonResource tritonView tritonState tritonShader tritonDxbc tritonQuery \
@@ -21,7 +21,11 @@ for f in tritonDDI tritonResource tritonView tritonState tritonShader tritonDxbc
   esac
   $CC $CFLAGS $extra -c -o $C/$f.o $N/triton/$f.c
 done
-cp $R/out/umd3d-build/extra_guids.o $C/
+if [ ! -f "$R/out/umd3d-build/extra_guids.o" ]; then
+  mkdir -p "$R/out/umd3d-build"
+  $CC -O2 -c -o "$R/out/umd3d-build/extra_guids.o" "$R/build/extra_guids.c"
+fi
+cp "$R/out/umd3d-build/extra_guids.o" "$C/"
 
 # Legacy C backend retired (phase 4): vgpu_triton_backend.c is no longer
 # compiled; the Rust crate provides its symbols (including DllMain and the

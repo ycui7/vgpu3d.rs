@@ -1103,6 +1103,174 @@ pub fn copy_swizzle_rows(
     true
 }
 
+/// Converts IEEE 754 binary16 half-float to `f32` without `unsafe`.
+#[inline]
+fn f16_to_f32(bits: u16) -> f32 {
+    let sign = ((bits & 0x8000) as u32) << 16;
+    let exp = ((bits >> 10) & 0x1F) as u32;
+    let mant = (bits & 0x03FF) as u32;
+    let f32_bits = if exp == 0 {
+        if mant == 0 {
+            sign
+        } else {
+            // Subnormal half-float
+            let mut m = mant;
+            let mut e = 113u32;
+            while (m & 0x0400) == 0 {
+                m <<= 1;
+                e -= 1;
+            }
+            sign | (e << 23) | ((m & 0x03FF) << 13)
+        }
+    } else if exp == 31 {
+        sign | 0x7F80_0000 | (mant << 13)
+    } else {
+        sign | ((exp + 112) << 23) | (mant << 13)
+    };
+    f32::from_bits(f32_bits)
+}
+
+#[inline]
+fn f16_to_u8_clamped(bits: u16) -> u8 {
+    let v = f16_to_f32(bits);
+    if v.is_nan() || v <= 0.0 {
+        0
+    } else if v >= 1.0 {
+        255
+    } else {
+        (v * 255.0 + 0.5) as u8
+    }
+}
+
+/// Converts `rows` of `width` `DXGI_FORMAT_R10G10B10A2_UNORM` pixels into
+/// `DXGI_FORMAT_B8G8R8A8_UNORM` using a linear-clamp SDR fallback (8-bit
+/// truncation via `>> 2`, without PQ/ST.2084 EOTF or tone mapping; zero
+/// `unsafe`). Returns `false` if any slice/stride is too small for the
+/// requested geometry.
+pub fn rgb10a2_to_bgra8_rows(
+    dst: &mut [u8],
+    dst_stride: usize,
+    src: &[u8],
+    src_stride: usize,
+    width: usize,
+    rows: usize,
+) -> bool {
+    let Some(row_bytes) = width.checked_mul(4) else {
+        return false;
+    };
+    if row_bytes == 0 || rows == 0 {
+        return true;
+    }
+    if dst_stride < row_bytes || src_stride < row_bytes {
+        return false;
+    }
+    let Some(dst_need) = (rows - 1)
+        .checked_mul(dst_stride)
+        .and_then(|v| v.checked_add(row_bytes))
+    else {
+        return false;
+    };
+    let Some(src_need) = (rows - 1)
+        .checked_mul(src_stride)
+        .and_then(|v| v.checked_add(row_bytes))
+    else {
+        return false;
+    };
+    if dst.len() < dst_need || src.len() < src_need {
+        return false;
+    }
+    for y in 0..rows {
+        let Some(srow) = src.get(y * src_stride..y * src_stride + row_bytes) else {
+            return false;
+        };
+        let Some(drow) = dst.get_mut(y * dst_stride..y * dst_stride + row_bytes) else {
+            return false;
+        };
+        for (&sp, dp) in srow
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(drow.as_chunks_mut::<4>().0.iter_mut())
+        {
+            let p = u32::from_le_bytes(sp);
+            let r = ((p & 0x03FF) >> 2) as u8;
+            let g = (((p >> 10) & 0x03FF) >> 2) as u8;
+            let b = (((p >> 20) & 0x03FF) >> 2) as u8;
+            let a = ((p >> 30) * 85) as u8;
+            *dp = [b, g, r, a];
+        }
+    }
+    true
+}
+
+/// Converts `rows` of `width` `DXGI_FORMAT_R16G16B16A16_FLOAT` pixels into
+/// `DXGI_FORMAT_B8G8R8A8_UNORM` using a linear-clamp SDR fallback (clamped to
+/// `[0.0, 1.0]`, NaN-safe, without PQ/ST.2084 EOTF or tone mapping; zero
+/// `unsafe`). Returns `false` if any slice/stride is too small for the
+/// requested geometry.
+pub fn rgba16f_to_bgra8_rows(
+    dst: &mut [u8],
+    dst_stride: usize,
+    src: &[u8],
+    src_stride: usize,
+    width: usize,
+    rows: usize,
+) -> bool {
+    let Some(dst_row_bytes) = width.checked_mul(4) else {
+        return false;
+    };
+    let Some(src_row_bytes) = width.checked_mul(8) else {
+        return false;
+    };
+    if width == 0 || rows == 0 {
+        return true;
+    }
+    if dst_stride < dst_row_bytes || src_stride < src_row_bytes {
+        return false;
+    }
+    let Some(dst_need) = (rows - 1)
+        .checked_mul(dst_stride)
+        .and_then(|v| v.checked_add(dst_row_bytes))
+    else {
+        return false;
+    };
+    let Some(src_need) = (rows - 1)
+        .checked_mul(src_stride)
+        .and_then(|v| v.checked_add(src_row_bytes))
+    else {
+        return false;
+    };
+    if dst.len() < dst_need || src.len() < src_need {
+        return false;
+    }
+    for y in 0..rows {
+        let Some(srow) = src.get(y * src_stride..y * src_stride + src_row_bytes) else {
+            return false;
+        };
+        let Some(drow) = dst.get_mut(y * dst_stride..y * dst_stride + dst_row_bytes) else {
+            return false;
+        };
+        for (&sp, dp) in srow
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .zip(drow.as_chunks_mut::<4>().0.iter_mut())
+        {
+            let r = u16::from_le_bytes([sp[0], sp[1]]);
+            let g = u16::from_le_bytes([sp[2], sp[3]]);
+            let b = u16::from_le_bytes([sp[4], sp[5]]);
+            let a = u16::from_le_bytes([sp[6], sp[7]]);
+            *dp = [
+                f16_to_u8_clamped(b),
+                f16_to_u8_clamped(g),
+                f16_to_u8_clamped(r),
+                f16_to_u8_clamped(a),
+            ];
+        }
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1684,5 +1852,86 @@ mod tests {
         assert_eq!(read_pixel(&buf, 2), None);
         assert_eq!(read_pixel(&[], 0), None);
         assert_eq!(read_pixel(&buf, usize::MAX), None);
+    }
+
+    #[test]
+    fn rgb10a2_to_bgra8_converts_primaries_alpha_and_bounds() {
+        // R=1023, G=0, B=0, A=3 -> BGRA [0, 0, 255, 255]
+        let red: u32 = 1023 | (3 << 30);
+        // R=0, G=512, B=1023, A=1 -> BGRA [255, 128, 0, 85]
+        let cyan: u32 = (512 << 10) | (1023 << 20) | (1 << 30);
+        let mut src = Vec::new();
+        src.extend_from_slice(&red.to_le_bytes());
+        src.extend_from_slice(&cyan.to_le_bytes());
+        let mut dst = vec![0u8; 8];
+        assert!(rgb10a2_to_bgra8_rows(&mut dst, 8, &src, 8, 2, 1));
+        assert_eq!(dst, [0, 0, 255, 255, 255, 128, 0, 85]);
+        assert!(!rgb10a2_to_bgra8_rows(&mut dst[..4], 4, &src, 8, 2, 1));
+
+        // Zero dimensions succeed without touching slices.
+        assert!(rgb10a2_to_bgra8_rows(&mut [], 0, &[], 0, 0, 0));
+        assert!(rgb10a2_to_bgra8_rows(&mut [], 0, &[], 0, 0, 2));
+        assert!(rgb10a2_to_bgra8_rows(&mut [], 0, &[], 0, 2, 0));
+
+        // Multi-row padded strides preserve padding bytes.
+        let mut padded_src = vec![0xAAu8; 12 + 8];
+        padded_src[0..4].copy_from_slice(&red.to_le_bytes());
+        padded_src[4..8].copy_from_slice(&cyan.to_le_bytes());
+        padded_src[12..16].copy_from_slice(&cyan.to_le_bytes());
+        padded_src[16..20].copy_from_slice(&red.to_le_bytes());
+        let mut padded_dst = vec![0x55u8; 16 + 8];
+        assert!(rgb10a2_to_bgra8_rows(&mut padded_dst, 16, &padded_src, 12, 2, 2));
+        assert_eq!(&padded_dst[0..8], &[0, 0, 255, 255, 255, 128, 0, 85]);
+        assert_eq!(&padded_dst[8..16], &[0x55; 8]);
+        assert_eq!(&padded_dst[16..24], &[255, 128, 0, 85, 0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn rgba16f_to_bgra8_converts_clamps_and_handles_nan() {
+        let mut src = Vec::new();
+        // Pixel 0: R=1.0 (0x3C00), G=0.5 (0x3800), B=2.0 (0x4000), A=1.0 (0x3C00)
+        // -> BGRA [255, 128, 255, 255]
+        for h in [0x3C00u16, 0x3800u16, 0x4000u16, 0x3C00u16] {
+            src.extend_from_slice(&h.to_le_bytes());
+        }
+        // Pixel 1: R=-1.0 (0xBC00), G=NaN (0x7E00), B=0.0 (0x0000), A=0.0 (0x0000)
+        // -> BGRA [0, 0, 0, 0]
+        for h in [0xBC00u16, 0x7E00u16, 0x0000u16, 0x0000u16] {
+            src.extend_from_slice(&h.to_le_bytes());
+        }
+        let mut dst = vec![0u8; 8];
+        assert!(rgba16f_to_bgra8_rows(&mut dst, 8, &src, 16, 2, 1));
+        assert_eq!(dst, [255, 128, 255, 255, 0, 0, 0, 0]);
+        assert!(!rgba16f_to_bgra8_rows(&mut dst[..4], 4, &src, 16, 2, 1));
+
+        // Subnormals, +/-Inf, and -0.0 edge values.
+        assert_eq!(f16_to_u8_clamped(0x0001), 0); // smallest positive subnormal
+        assert_eq!(f16_to_u8_clamped(0x03FF), 0); // largest subnormal (< 6.1e-5)
+        assert_eq!(f16_to_u8_clamped(0x7C00), 255); // +Inf clamps to 1.0
+        assert_eq!(f16_to_u8_clamped(0xFC00), 0); // -Inf clamps to 0.0
+        assert_eq!(f16_to_u8_clamped(0x8000), 0); // -0.0 -> 0
+
+        // Zero dimensions succeed without touching slices.
+        assert!(rgba16f_to_bgra8_rows(&mut [], 0, &[], 0, 0, 0));
+        assert!(rgba16f_to_bgra8_rows(&mut [], 0, &[], 0, 0, 2));
+        assert!(rgba16f_to_bgra8_rows(&mut [], 0, &[], 0, 2, 0));
+
+        // Multi-row padded strides preserve padding bytes.
+        let mut padded_src = vec![0xAAu8; 24 + 16];
+        padded_src[0..16].copy_from_slice(&src);
+        padded_src[24..32].copy_from_slice(&src[8..16]);
+        padded_src[32..40].copy_from_slice(&src[0..8]);
+        let mut padded_dst = vec![0x55u8; 16 + 8];
+        assert!(rgba16f_to_bgra8_rows(
+            &mut padded_dst,
+            16,
+            &padded_src,
+            24,
+            2,
+            2
+        ));
+        assert_eq!(&padded_dst[0..8], &[255, 128, 255, 255, 0, 0, 0, 0]);
+        assert_eq!(&padded_dst[8..16], &[0x55; 8]);
+        assert_eq!(&padded_dst[16..24], &[0, 0, 0, 0, 255, 128, 255, 255]);
     }
 }

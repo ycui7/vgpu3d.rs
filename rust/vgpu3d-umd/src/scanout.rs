@@ -8,7 +8,7 @@
 use crate::config;
 
 pub fn blob_scanout() -> bool {
-    config::config().scanout_blob
+    config::effective_scanout_blob()
 }
 
 /// For tritonResource.c / tritonDxgi.c: whether scanout primaries must hold the
